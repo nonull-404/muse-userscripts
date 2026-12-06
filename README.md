@@ -37,3 +37,13 @@ https://raw.githubusercontent.com/nonull-404/muse-userscripts/main/scripts/muse-
 scripts/<name>.user.js   实际分发的用户脚本
 CHANGELOG.md             每次版本变更一行
 ```
+
+## 记录与导出（2.1.0 起）
+
+脚本会把本页问答正文按 150ms 快照落到 localStorage（按 thread 分开，去重，最多 40 个会话 × 300 段）。
+
+- 右下角「记录: N 段」= 当前已抓到的快照数
+- 「导出会话」→ `muse-threads-<时间>.json`，每个会话含：`snapshots[]`、`longest`（最长快照，通常就是被替换前的完整回答）、`final`（末次快照）、`replaced_hint`
+- 「清空」只清本地，不动服务器
+
+拿到 json 直接发给 Hermes 分析即可，不需要人工整理。
