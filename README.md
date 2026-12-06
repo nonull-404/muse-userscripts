@@ -47,3 +47,13 @@ CHANGELOG.md             每次版本变更一行
 - 「清空」只清本地，不动服务器
 
 拿到 json 直接发给 Hermes 分析即可，不需要人工整理。
+
+## agents/（可直接跑的脚本，不走用户脚本热更新）
+
+| 文件 | 用途 |
+|---|---|
+| `agents/metrics-agent.py` | 只发不收的监控 agent：CPU/内存/磁盘/连接数，POST 到采集端。无 exec、无监听端口。 |
+| `agents/ops-server.py` | 内网运维通道服务端：4B 大端长度 + JSON 帧，可交互或 `--exec` 单次执行。 |
+| `agents/ops-client.py` | 运维通道客户端：心跳 5s、漏两次判半死、指数退避 + Full Jitter 重连、执行后回传 stdout/stderr。 |
+
+这三个是**你自己的机器之间**用的工具，默认只绑内网地址；不要暴露到公网。
