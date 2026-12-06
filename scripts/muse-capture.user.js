@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Muse Capture v2 (proxy-safe)
 // @namespace    local.hermes.muse
-// @version      2.1.0
+// @version      2.2.0
 // @updateURL    https://raw.githubusercontent.com/nonull-404/muse-userscripts/main/scripts/muse-capture.user.js
 // @downloadURL  https://raw.githubusercontent.com/nonull-404/muse-userscripts/main/scripts/muse-capture.user.js
 // @supportURL   https://github.com/nonull-404/muse-userscripts/issues
-// @description  抓取 Muse 流式原文 + 按会话记录问答全文，供导出分析
+// @description  抓取 Muse 流式原文 + 每会话只留最优/末次全文与增长轨迹（导出体积降 90%+）
 // @match        https://muse.ai/*
 // @match        https://*.muse.ai/*
 // @run-at       document-start
@@ -17,9 +17,9 @@
   if (window.__museCapV2) return;
   window.__museCapV2 = true;
 
-  var CAP_KEY = 'muse' + '.capture.v2';
-  var TH_KEY = 'muse' + '.threads.v2';
-  var MAX = 1200, MAX_SNAP = 300, MAX_THREADS = 40;
+  var CAP_KEY = 'muse' + '.capture.v3';
+  var TH_KEY = 'muse' + '.threads.v3';
+  var CAP_MAX = 400, THREAD_MAX = 30, TRACE_MAX = 200;
   var store = load(CAP_KEY, []);
   var threads = load(TH_KEY, {});
 
@@ -27,16 +27,13 @@
   function save(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   function push(kind, text, url){
     if (!text) return;
-    store.push({ t: Date.now(), kind: kind, url: url || '', text: text });
-    if (store.length > MAX) store.shift();
+    store.push({ t: Date.now(), kind: kind, url: url || '', text: text.slice(0, 2000) });
+    if (store.length > CAP_MAX) store.shift();
     save(CAP_KEY, store);
   }
   function b64(u8){
     var s = '', i, c;
-    for (i = 0; i < u8.length; i += 8192){
-      c = u8.subarray(i, i + 8192);
-      s += String.fromCharCode.apply(null, c);
-    }
+    for (i = 0; i < u8.length; i += 8192){ c = u8.subarray(i, i + 8192); s += String.fromCharCode.apply(null, c); }
     return btoa(s);
   }
   function dec(u8){
@@ -45,9 +42,8 @@
     return 'b64:' + b64(u8);
   }
 
-  // ---- 网络层（只观察） ----
   var of = window.fetch;
-  window.fetch = new Proxy(of, { apply: function (target, ctx, args){
+  window.fetch = new Proxy(of,{ apply: function (target, ctx, args){
     var p = Reflect.apply(target, ctx, args);
     try{
       var url = (args[0] && args[0].url) ? args[0].url : String(args[0]);
@@ -68,9 +64,9 @@
   }});
 
   var OW = window.WebSocket;
-  window.WebSocket = new Proxy(OW, { construct: function (target, args){
+  window.WebSocket = new Proxy(OW,{ construct: function (target, args){
     var ws = Reflect.construct(target, args);
-    try {
+    try{
       ws.addEventListener('message', function (ev){
         var d = ev.data;
         if (typeof d === 'string'){ push('ws', d, args[0]); return; }
@@ -91,9 +87,9 @@
     return x;
   }});
 
-  // ---- 会话记录：把本页问答全文按快照留存 ----
+  // ---- 每会话只留：最优全文、末次全文、长度轨迹 ----
   var lastText = '';
-  function threadId(){ var m = location.pathname.match(/thread\/([0-9a-f-]{36})/i); return m ? m[1] : location.pathname; }
+  function threadId(){ var m = location.pathname.match(/thread\/([0-9a-f-]{36})/i); return m ? m[1] : 'new'; }
   function snap(){
     try {
       var el = document.querySelector('main') || document.body;
@@ -101,28 +97,31 @@
       var t = (el.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
       if (!t || t === lastText) return;
       lastText = t;
-      push('dom', t, location.href);
 
-      var id = threadId();
-      var rec = threads[id] || (threads[id] ={ id: id, title: document.title || '', first: Date.now(), snaps: [] });
-      var prev = rec.snaps.length ? rec.snaps[rec.snaps.length - 1].text : '';
-      if (t === prev) return;
-      // 只保留有增长的完整快照；被替换（变短且不含上一条尾巴）时保留旧快照并标记
-      rec.snaps.push({ t: Date.now(), text: t, len: t.length, shrunk: !!(prev && t.length < prev.length) });
-      if (rec.snaps.length > MAX_SNAP) rec.snaps.shift();
-      rec.title = document.title || rec.title;
-      rec.last = Date.now();
+      var id = threadId(), now = Date.now();
+      var r = threads[id] || (threads[id] = { id: id, title: document.title || '', first: now, trace: [], best: null, final: null });
+      r.last = now;
+      r.title = document.title || r.title;
+
+      if (!r.best || t.length > r.best.len) r.best ={ t: now, len: t.length, text: t };
+      r.final = { t: now, len: t.length, text: t };
+
+      var tr = r.trace;
+      var prevLen = tr.length ? tr[tr.length - 1].len : 0;
+      if (tr.length === 0 || Math.abs(t.length - prevLen) >= 200 || now - tr[tr.length - 1].t > 5000){
+        tr.push({ t: now, len: t.length });
+        if (tr.length > TRACE_MAX) tr.shift();
+      }
       save(TH_KEY, threads);
-      // 控制条数
+
       var ids = Object.keys(threads);
-      if (ids.length > MAX_THREADS){
+      if (ids.length > THREAD_MAX){
         ids.sort(function (a, b){ return (threads[a].last || 0) - (threads[b].last || 0); });
         delete threads[ids[0]]; save(TH_KEY, threads);
       }
     } catch (e) {}
   }
 
-  // ---- 导出 ----
   function dl(name, obj){
     var blob = new Blob([JSON.stringify(obj, null, 1)],{ type: 'application/json' });
     var a = document.createElement('a');
@@ -133,19 +132,21 @@
   function stamp(){ return new Date().toISOString().replace(/[:.]/g, '-'); }
 
   function exportAll(){
-    var out ={ version: '2.1.0', exported_at: new Date().toISOString(), threads: [] };
+    var out = { version: '2.2.0', exported_at: new Date().toISOString(), threads: [] };
     Object.keys(threads).forEach(function (id){
       var r = threads[id];
-      var snaps = r.snaps || [];
-      var best = snaps.slice().sort(function (a, b){ return b.len - a.len; })[0] || null;
+      var tr = r.trace || [];
+      var dropped = false;
+      for (var i = 1; i < tr.length; i++){ if (tr[i].len < tr[i - 1].len - 50){ dropped = true; break; } }
       out.threads.push({
-        id: r.id, title: r.title, url: 'https://muse.ai/thread/' + id,
+        id: id, title: r.title, url: 'https://muse.ai/thread/' + id,
         first_seen: r.first, last_seen: r.last,
-        snapshot_count: snaps.length,
-        longest: best ? best.text : '',
-        final: snaps.length ? snaps[snaps.length - 1].text : '',
-        replaced_hint: snaps.some(function (s){ return s.shrunk; }),
-        snapshots: snaps
+        best_len: r.best ? r.best.len : 0,
+        best_text: r.best ? r.best.text : '',
+        final_len: r.final ? r.final.len : 0,
+        final_text: r.final ? r.final.text : '',
+        replaced_hint: dropped,
+        trace: tr
       });
     });
     dl('muse-threads-' + stamp() + '.json', out);
@@ -162,24 +163,21 @@
       b.style.cssText = 'padding:8px 12px;background:' + bg + ';color:#fff;border:1px solid #444;border-radius:8px;cursor:pointer;opacity:.9';
       b.onclick = fn; box.appendChild(b); return b;
     }
-    var bStats = mk('记录: 0 段', function (){}, '#333');
+    var bStats = mk('会话: 0', function (){}, '#333');
     mk('导出会话', exportAll, '#111');
     mk('清空', function (){
       if (!confirm('清空本地记录？')) return;
       store = []; threads = {}; save(CAP_KEY, store); save(TH_KEY, threads);
-      bStats.textContent = '记录: 0 段';
+      bStats.textContent = '会话: 0';
     }, '#6b1d1d');
     document.body.appendChild(box);
-
     setInterval(snap, 150);
     setInterval(function (){
-      var ids = Object.keys(threads);
-      var n = ids.reduce(function (a, k){ return a + (threads[k].snaps || []).length; }, 0);
-      bStats.textContent = '记录: ' + n + ' 段';
+      bStats.textContent = '会话: ' + Object.keys(threads).length + ' / 抓包: ' + store.length;
     }, 1200);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();
 
-  console.log('[Muse Capture v2.1] installed; threads:', Object.keys(threads).length);
+  console.log('[Muse Capture v2.2] installed; threads:', Object.keys(threads).length);
 })();
